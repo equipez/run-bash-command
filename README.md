@@ -1,145 +1,78 @@
-# run-bash-command
+# equipez/run-bash-command
 
-Run one or more Bash commands with a time limit in GitHub Actions. If the command **times out**, this action **treats it as success** (exits `0`). If the command **fails before** the time limit, the action **fails** with the command’s exit code.
-
-This is useful for long-running stress tests where “ran long enough without crashing” is considered a pass.
-
-**Vibe-coded, use at your own risk!!!**
-
-## Why this exists
-
-GitHub-hosted runners have a hard job timeout (commonly 6 hours). When the runner kills a job for timeout, the workflow is marked failed and cannot be “fixed” afterward. The practical approach is to end the long-running command **before** the job limit and convert “timeout reached” into a successful outcome.
-
-## How it works
-
-Internally, this action runs your commands via GNU `timeout`:
-
-- On **Linux**: uses `timeout`
-- On **macOS**: uses `gtimeout` (from Homebrew `coreutils`)
-
-GNU `timeout` returns exit code **124** when the time limit is reached; this action converts that case into overall success (`exit 0`) and sets an output flag.
-
----
+Run Bash commands on Linux or macOS. For stress tests, reaching the specified
+time limit counts as success. A command that fails before the deadline still
+fails the step, including one that exits with code `124`.
 
 ## Usage
 
 ```yaml
-- name: Conduct the test; treat timeout as SUCCESS (exit 0)
-  uses: equipez/run-bash-command@v1
-  with:
-    timelimit: 350m
-    command: |
-      command1
-      command2 argA argB
-      ./mycommand a b c
-```
-
-### Using outputs
-
-```yaml
-- name: Run stress test (timeout => success)
+- name: Run a stress test
   id: stress
-  uses: equipez/run-bash-command@v1
+  uses: equipez/run-bash-command@v3
   with:
-    timelimit: 350m
+    timelimit: 30m
+    working-directory: tests
     command: |
+      echo "Starting in $PWD"
       ./stress-test --big
 
-- name: Report
-  run: |
-    echo "timed_out=${{ steps.stress.outputs.timed_out }}"
-    echo "exit_code=${{ steps.stress.outputs.exit_code }}"
+- name: Report the result
+  if: always()
+  env:
+    TIMED_OUT: ${{ steps.stress.outputs.timed_out }}
+    EXIT_CODE: ${{ steps.stress.outputs.exit_code }}
+  run: echo "timed_out=$TIMED_OUT exit_code=$EXIT_CODE"
 ```
 
----
+## Upgrading from v2
+
+Version 3 requires Bash and Python 3.8 or later. The timer uses only the Python
+standard library. It works without `timeout`, `gtimeout`, Homebrew or a coreutils
+download. Remove the deprecated `install-coreutils` input from your workflows.
+
+Version 3 tracks whether the deadline elapsed separately from the command's exit
+status. It also recognizes a timeout when stopping the command requires `SIGKILL`.
+
+| What happened | Step result | `timed_out` | `exit_code` |
+|---|---|---|---|
+| Command completed successfully | Success | `false` | `0` |
+| Command failed before the deadline | Failure | `false` | Command's exit status |
+| Command exited on its own with code 124 | Failure | `false` | `124` |
+| Action reached its time limit | Success | `true` | `124` |
 
 ## Inputs
 
-| Name | Required | Default | Description |
-|---|---:|---|---|
-| `timelimit` | yes | — | Time limit passed to `(g)timeout` (e.g. `300s`, `45m`, `2h`). |
-| `command` | yes | — | Command(s) to run. Multiline supported. |
-| `signal` | no | `TERM` | Signal sent when the time limit is reached. |
-| `kill-after` | no | `30s` | Wait time before sending `SIGKILL` after `signal`. |
-| `working-directory` | no | `""` | Working directory to run the command(s) in. |
-| `install-coreutils` | no | `true` | On macOS, install Homebrew `coreutils` to provide `gtimeout` if missing. |
-| `quiet` | no | `false` | If `true`, reduces log output. |
+| Name | Default | Description |
+|---|---|---|
+| `command` | Required | One or more lines of Bash, run with `set -Eeuo pipefail`. |
+| `timelimit` | Required | Duration before sending the initial signal. Zero disables the timer. |
+| `working-directory` | Workspace | Directory in which to run the script. It must already exist. |
+| `signal` | `TERM` | Initial signal, given by name or number, for example `INT` or `15`. |
+| `kill-after` | `30s` | Grace period before sending `SIGKILL` to remaining group members. Zero disables escalation. |
+| `quiet` | `false` | Suppress timer messages. Command output still appears in the log. |
+| `install-coreutils` | Ignored | Deprecated compatibility input. |
 
----
+Durations accept decimal numbers in seconds or a suffix of `s`, `m`, `h` or `d`.
+Examples include `300`, `0.5s`, `45m` and `2h`.
 
-## Outputs
+## Timing and cancellation
 
-| Name | Description |
-|---|---|
-| `timed_out` | `true` if the command hit the time limit (and was treated as success), else `false`. |
-| `exit_code` | The underlying command’s exit code (note: `124` typically means timeout for GNU `timeout`). |
+The timer starts when Bash launches. The script runs in its own process group.
+At the deadline the timer signals that group, including children that remain in it.
+A process that starts a separate session can escape the group.
 
----
+Allow enough time in the job for setup, the command, the grace period and cleanup.
+For example, with a six-hour job limit and one hour of setup, a `320m` command
+cannot reach its deadline. GitHub cancellation and job expiration do not count
+as successful action timeouts.
 
-## Examples
+## Local tests
 
-### 1) Treat “ran 30 minutes” as pass, but fail on real errors
-
-```yaml
-- uses: equipez/run-bash-command@v1
-  with:
-    timelimit: 30m
-    command: |
-      ./run-long-test-suite
+```bash
+python3 -B -m unittest discover -s tests -v
 ```
-
-- If `./run-long-test-suite` exits `0` within 30 minutes → success.
-- If it exits nonzero within 30 minutes → failure.
-- If it’s still running at 30 minutes → terminated and treated as success.
-
-### 2) Use a different signal first
-
-Some processes prefer `INT` (Ctrl+C) or `HUP` for graceful shutdown:
-
-```yaml
-- uses: equipez/run-bash-command@v1
-  with:
-    timelimit: 50m
-    signal: INT
-    kill-after: 20s
-    command: |
-      ./myserver --run-load-test
-```
-
-### 3) Set a working directory
-
-```yaml
-- uses: equipez/run-bash-command@v1
-  with:
-    timelimit: 20m
-    working-directory: matlab/tests
-    command: |
-      ./run_tests.sh
-```
-
----
-
-## macOS note (coreutils / gtimeout)
-
-On `macos-latest`, GNU `timeout` is not available by default. This action can install it automatically via:
-
-- `brew install coreutils` → provides `gtimeout`
-
-By default, `install-coreutils: true` on macOS.
-
-If you set `install-coreutils: false`, ensure `gtimeout` is already available on the runner.
-
----
-
-## Important notes & limitations
-
-- **GitHub-hosted runner hard limit still applies.** Choose `timelimit` with a buffer below your job’s `timeout-minutes` and below GitHub’s platform limit.
-- **This action requires Bash and `(g)timeout`.** It is intended for `ubuntu-latest` and `macos-latest` runners.
-- **Timeout is treated as success by design.** Only use this when “time limit reached without crashing” is an acceptable success criterion.
-- **Exit code semantics:** GNU `timeout` uses `124` for timeouts. If your wrapped command itself returns `124`, it will be indistinguishable from a timeout in this action’s current design.
-
----
 
 ## License
 
-See `LICENSE.txt`.
+See [LICENCE.txt](LICENCE.txt).

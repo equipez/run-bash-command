@@ -1,69 +1,58 @@
-name: "Run Bash Command with Options"
-description: "Run Bash commands in CI. Optionally enforce a time limit and treat timeout as success. Supports Linux/macOS runners."
-
-author: "ZHANG Zaikun (https://www.zhangzk.net)"
+name: Run Bash Command with Options
+description: Run Bash commands on Linux or macOS and treat reaching the specified time limit as success.
+author: ZHANG Zaikun (https://www.zhangzk.net)
 
 branding:
-  icon: "clock"
-  color: "blue"
+  icon: clock
+  color: blue
 
 inputs:
   timelimit:
-    description: "Time limit passed to (g)timeout (e.g., 300s, 45m, 2h)."
+    description: Time limit in seconds or with a suffix such as 300s, 45m, 2h or 1d.
     required: true
 
   command:
-    description: "Command(s) to run (multiline supported)."
+    description: Bash commands to run. Multiple lines are supported.
     required: true
 
   signal:
-    description: "Signal sent when the time limit is reached."
+    description: Signal to send to the process group when the time limit expires.
     required: false
     default: "TERM"
 
   kill-after:
-    description: "Delay before SIGKILL after sending --signal (e.g., 30s)."
+    description: Delay before sending SIGKILL to remaining processes. Zero disables escalation.
     required: false
     default: "30s"
 
   working-directory:
-    description: "Working directory for running the command(s)."
+    description: Directory in which to run the commands.
     required: false
     default: ""
 
   install-coreutils:
-    description: "On macOS, install coreutils to provide gtimeout if missing."
+    description: Deprecated and ignored. Kept for compatibility with v2 workflows.
+    deprecationMessage: Remove install-coreutils from the workflow. Version 3 uses Python 3 for timing.
     required: false
-    default: "true"
 
   quiet:
-    description: "If true, reduce log output."
+    description: Suppress timer messages while preserving command output.
     required: false
     default: "false"
 
 outputs:
   timed_out:
-    description: "true if the command hit the time limit (and was treated as success)."
+    description: "true only if the action's own time limit was reached."
     value: ${{ steps.rbc.outputs.timed_out }}
   exit_code:
-    description: "The underlying command exit code (124 means timeout in coreutils semantics)."
+    description: "Command exit status, or 124 when the time limit was reached."
     value: ${{ steps.rbc.outputs.exit_code }}
 
 runs:
-  using: "composite"
+  using: composite
   steps:
-    - name: Ensure gtimeout exists (macOS)
-      if: runner.os == 'macOS' && inputs.install-coreutils == 'true'
-      shell: bash
-      run: |
-        set -Eeuo pipefail
-        if ! command -v gtimeout >/dev/null 2>&1; then
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          brew install coreutils
-        fi
-
     - id: rbc
-      name: Run with (g)timeout; timeout => success
+      name: Run Bash with a time limit
       shell: bash
       env:
         INPUT_TIMELIMIT: ${{ inputs.timelimit }}
@@ -72,5 +61,4 @@ runs:
         INPUT_KILL_AFTER: ${{ inputs.kill-after }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_QUIET: ${{ inputs.quiet }}
-      run: |
-        bash "${{ github.action_path }}/run.sh"
+      run: exec bash "$GITHUB_ACTION_PATH/run.sh"
