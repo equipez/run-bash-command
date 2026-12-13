@@ -9,7 +9,7 @@ deadline still fails the step, including one that exits with code `124`.
 ```yaml
 - name: Run a stress test
   id: stress
-  uses: equipez/run-bash-command@v3.1
+  uses: equipez/run-bash-command@v3
   with:
     timelimit: 30m
     working-directory: tests
