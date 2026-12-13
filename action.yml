@@ -1,5 +1,5 @@
 name: Run Bash Command with Options
-description: Run Bash commands on Linux or macOS and treat reaching the specified time limit as success.
+description: Run Bash commands on Linux, macOS or Windows and treat reaching the specified time limit as success.
 author: ZHANG Zaikun (https://www.zhangzk.net)
 
 branding:
@@ -16,12 +16,12 @@ inputs:
     required: true
 
   signal:
-    description: Signal to send to the process group when the time limit expires.
+    description: Initial signal. On Windows, TERM and INT request Ctrl+Break, and KILL stops the job immediately.
     required: false
     default: "TERM"
 
   kill-after:
-    description: Delay before sending SIGKILL to remaining processes. Zero disables escalation.
+    description: Grace period before forcibly stopping remaining processes. Zero disables escalation.
     required: false
     default: "30s"
 
@@ -61,4 +61,9 @@ runs:
         INPUT_KILL_AFTER: ${{ inputs.kill-after }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_QUIET: ${{ inputs.quiet }}
-      run: exec bash "$GITHUB_ACTION_PATH/run.sh"
+      run: |
+        action_dir="$GITHUB_ACTION_PATH"
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          action_dir="$(cygpath -au "$action_dir")"
+        fi
+        exec "$BASH" "$action_dir/run.sh"

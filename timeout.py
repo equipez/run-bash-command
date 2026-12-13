@@ -1,4 +1,4 @@
-"""Time a Bash script on Linux or macOS and report the result to GitHub Actions."""
+"""Time a Bash script and report the result to GitHub Actions."""
 
 import math
 import os
@@ -55,7 +55,7 @@ def cancel(signum, _frame):
     raise SystemExit(128 + signum)
 
 
-def run(script, limit, sig, grace):
+def run_posix(script, limit, sig, grace):
     # The command and its children share a process group separate from the runner.
     process = subprocess.Popen(["bash", script], start_new_session=True)
     try:
@@ -73,7 +73,18 @@ def run(script, limit, sig, grace):
 def main():
     limit = duration(os.environ["INPUT_TIMELIMIT"])
     grace = duration(os.environ.get("INPUT_KILL_AFTER") or "30s")
-    sig = parse_signal(os.environ.get("INPUT_SIGNAL") or "TERM")
+    signal_name = os.environ.get("INPUT_SIGNAL") or "TERM"
+    if os.name == "nt":
+        # Isolated Python (-I) omits the action directory from the import path.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import windows_job
+
+        sig = windows_job.parse_signal(signal_name)
+        run = windows_job.run
+        signal.signal(signal.SIGBREAK, cancel)
+    else:
+        sig = parse_signal(signal_name)
+        run = run_posix
     quiet = os.environ.get("INPUT_QUIET", "").lower() in ("true", "1")
     if not quiet:
         print(f"run-bash-command: limit={limit:g}s, signal={sig.name}, kill-after={grace:g}s",
@@ -82,13 +93,13 @@ def main():
     signal.signal(signal.SIGTERM, cancel)
     signal.signal(signal.SIGINT, cancel)
     # Preserve multiline Bash syntax and keep the command text off the command line.
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=os.environ.get("RUNNER_TEMP") or None, suffix=".sh"
-    ) as script:
-        script.write("set -Eeuo pipefail\n")
-        script.write(os.environ["INPUT_COMMAND"] + "\n")
-        script.flush()
-        code, timed_out = run(script.name, limit, sig, grace)
+    # Close the script before launching Bash. Windows locks open temporary files.
+    with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP") or None) as directory:
+        script = os.path.join(directory, "command.sh")
+        with open(script, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write("set -Eeuo pipefail\n")
+            stream.write(os.environ["INPUT_COMMAND"].replace("\r\n", "\n") + "\n")
+        code, timed_out = run(script, limit, sig, grace)
 
     if timed_out and not quiet:
         print("run-bash-command: time limit reached, treating as success", file=sys.stderr)

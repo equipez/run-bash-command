@@ -1,0 +1,65 @@
+name: Test Bash on Windows
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6.0.2
+
+      - name: Run the timer tests with Git Bash
+        shell: bash
+        run: |
+          bash_exe="$(cygpath -am "$BASH")"
+          export RBC_BASH="${bash_exe%.exe}.exe"
+          python -B -m unittest discover -s tests -v
+          mkdir "smoke test"
+
+      - name: Run a multiline command
+        uses: ./
+        id: direct
+        with:
+          working-directory: smoke test
+          timelimit: 30s
+          command: |
+            test "${PWD##*/}" = "smoke test"
+            echo 42 > answer
+
+      - name: Fail before the deadline
+        id: early
+        uses: ./
+        continue-on-error: true
+        with:
+          timelimit: 30s
+          command: exit 124
+
+      - name: Stop a native Windows child
+        id: expired
+        uses: ./
+        with:
+          working-directory: smoke test
+          timelimit: 5s
+          signal: KILL
+          command: |
+            test "$(cat answer)" = 42
+            python -c "import os, pathlib, time; pathlib.Path('child.pid').write_text(str(os.getpid())); time.sleep(90)" &
+            wait
+
+      - name: Verify results and process cleanup
+        shell: pwsh
+        env:
+          DIRECT: ${{ steps.direct.outputs.timed_out }}/${{ steps.direct.outputs.exit_code }}
+          EARLY: ${{ steps.early.outcome }}
+          EXPIRED: ${{ steps.expired.outputs.timed_out }}/${{ steps.expired.outputs.exit_code }}
+        run: |
+          if ($env:DIRECT -ne 'false/0') { throw "Unexpected success result $env:DIRECT" }
+          if ($env:EARLY -ne 'failure') { throw 'Exit 124 was treated as a timeout' }
+          if ($env:EXPIRED -ne 'true/124') { throw "Unexpected deadline result $env:EXPIRED" }
+          $child = [int](Get-Content 'smoke test/child.pid')
+          if (Get-Process -Id $child -ErrorAction SilentlyContinue) {
+            throw "Child process $child survived the timeout"
+          }
